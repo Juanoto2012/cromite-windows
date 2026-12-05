@@ -1,0 +1,55 @@
+name: Build Cromite JVN2012 Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download latest Cromite Windows x64 binary
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/uazo/cromite/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -like "*chrome-win.zip*" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "chrome-win.zip"
+          Expand-Archive -Path "chrome-win.zip" -DestinationPath "." -Force
+
+      - name: Configure Cromite Block lists (Brave & uBlock Origin)
+        shell: pwsh
+        run: |
+          $prefs = @{
+            distribution = @{
+              import_bookmarks = $false
+              make_chrome_default = $false
+              do_not_create_desktop_shortcut = $false
+            }
+            subresource_filter = @{
+              ruleset_urls = @(
+                "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+                "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
+                "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
+                "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/resource-abuse.txt",
+                "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-firstparty.txt",
+                "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-unbreak.txt"
+              )
+            }
+          } | ConvertTo-Json -Depth 5
+          Set-Content -Path "initial_preferences" -Value $prefs -Encoding UTF8
+
+      - name: Build Installer with Inno Setup
+        shell: cmd
+        run: |
+          iscc setup.iss
+
+      - name: Upload Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cromite-JVN2012-Windows-x64
+          path: dist/*.exe
