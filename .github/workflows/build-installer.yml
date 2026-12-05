@@ -1,12 +1,15 @@
-name: Build Cromite JVN2012 Installer
+name: Build & Release Cromite JVN2012 Installer
 
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
-  build:
+  build-and-release:
     runs-on: windows-latest
 
     steps:
@@ -14,12 +17,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Download latest Cromite Windows x64 binary
+        id: download
         shell: pwsh
         run: |
           $release = Invoke-RestMethod -Uri "https://api.github.com/repos/uazo/cromite/releases/latest"
+          $version = $release.tag_name -replace '^v', ''
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          
           $asset = $release.assets | Where-Object { $_.name -like "*chrome-win.zip*" } | Select-Object -First 1
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "chrome-win.zip"
-          Expand-Archive -Path "chrome-win.zip" -DestinationPath "." -Force
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "chrome-win-jvn2012.zip"
+          Expand-Archive -Path "chrome-win-jvn2012.zip" -DestinationPath "." -Force
 
       - name: Configure Cromite Block lists (Brave & uBlock Origin)
         shell: pwsh
@@ -41,15 +48,35 @@ jobs:
               )
             }
           } | ConvertTo-Json -Depth 5
-          Set-Content -Path "initial_preferences" -Value $prefs -Encoding UTF8
+          Set-Content -Path "chrome-win\initial_preferences" -Value $prefs -Encoding UTF8
 
-      - name: Build Installer with Inno Setup
-        shell: cmd
+      - name: Prepare Inno Setup Script & Compile Installer
+        shell: pwsh
         run: |
-          iscc setup.iss
+          $ver = "${{ steps.download.outputs.version }}"
+          $issFile = Get-ChildItem -Filter "*.iss" | Select-Object -First 1
+          
+          $content = Get-Content $issFile.FullName -Raw
+          $content = $content -replace 'C:\\Data\\Downloads\\chrome-win', 'chrome-win'
+          $content = $content -replace 'OutputDir=C:\\Data', 'OutputDir=dist'
+          $content = $content -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$ver`""
+          $content = $content -replace '#define MyAppName ".*"', '#define MyAppName "Cromite (forked by JVN2012)"'
+          $content = $content -replace '#define MyAppPublisher ".*"', '#define MyAppPublisher "JVN2012"'
+          $content = $content -replace '#define MyAppURL ".*"', '#define MyAppURL "https://github.com/Juanoto2012/cromite-windows"'
+          $content = $content -replace 'OutputBaseFilename=.*', "OutputBaseFilename=cromite-$ver-jvn2012-setup"
+          
+          Set-Content -Path "build_setup.iss" -Value $content -Encoding UTF8
+          iscc build_setup.iss
 
-      - name: Upload Installer Artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: Cromite-JVN2012-Windows-x64
-          path: dist/*.exe
+          tag_name: "v${{ steps.download.outputs.version }}-jvn2012"
+          name: "Cromite ${{ steps.download.outputs.version }} (forked by JVN2012)"
+          body: |
+            ### Cromite para Windows x64 - Forked by JVN2012
+            - **Cromite Block:** Preconfigurado con listas de filtros de **Brave** y **uBlock Origin**.
+            - **Incluye:** Instalador `.exe` y versión portable `.zip`.
+          files: |
+            dist/*.exe
+            chrome-win-jvn2012.zip
