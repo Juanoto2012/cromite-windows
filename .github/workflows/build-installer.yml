@@ -48,8 +48,9 @@ jobs:
               )
             }
           } | ConvertTo-Json -Depth 5
-          Set-Content -Path "chrome-win\initial_preferences" -Value $prefs -Encoding UTF8
-
+          Set-Content -Path "initial_preferences" -Value $prefs -Encoding UTF8
+          Copy-Item -Path "initial_preferences" -Destination "chrome-win\initial_preferences" -Force
+          
       - name: Prepare Inno Setup Script & Compile Installer
         shell: pwsh
         run: |
