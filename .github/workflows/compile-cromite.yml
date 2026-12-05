@@ -22,9 +22,11 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          sudo dpkg --configure -a || true
+          sudo apt-get purge -y clang* llvm* lld* || true
           sudo apt-get update
-          sudo apt-get install -y git python3 curl lbzip2 xz-utils pkg-config lld clang zip
-
+          sudo apt-get install -y git python3 curl lbzip2 xz-utils pkg-config zip
+          
       - name: Clone depot_tools & Cromite patches
         run: |
           mkdir -p /mnt/build
