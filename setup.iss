@@ -1,4 +1,4 @@
-#define MyAppName "Cromite (forked by JVN2012)"
+#define MyAppName "Cromite"
 #define MyAppVersion "129.0.6668.42"
 #define MyAppPublisher "JVN2012 (Forked from The Cromite Authors)"
 #define MyAppURL "https://github.com/Juanoto2012/cromite-windows"
