@@ -1,0 +1,187 @@
+name: Compile & Release Cromite Windows (JVN2012)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # Necesario para crear Releases y subir archivos
+
+jobs:
+  build-cromite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      cromite_version: ${{ steps.get_ver.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free up maximum disk space
+        uses: hastd/free-disk-space@v0.1.2
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git python3 curl lbzip2 xz-utils pkg-config lld clang zip
+
+      - name: Clone depot_tools & Cromite patches
+        run: |
+          mkdir -p /mnt/build
+          cd /mnt/build
+          git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          git clone --depth=1 https://github.com/uazo/cromite.git
+          echo "/mnt/build/depot_tools" >> $GITHUB_PATH
+
+      - name: Get Cromite Release Version
+        id: get_ver
+        run: |
+          VERSION=$(cat /mnt/build/cromite/build/RELEASE)
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Fetch Chromium source (shallow, no history)
+        working-directory: /mnt/build
+        run: |
+          VERSION=${{ steps.get_ver.outputs.version }}
+          mkdir src && cd src
+          git init
+          git remote add origin https://chromium.googlesource.com/chromium/src.git
+          git fetch --depth=1 origin refs/tags/$VERSION
+          git checkout FETCH_HEAD
+          
+          cat <<EOF > ../.gclient
+          solutions = [
+            {
+              "name": "src",
+              "url": "https://chromium.googlesource.com/chromium/src.git",
+              "managed": False,
+              "custom_deps": {},
+              "custom_vars": {
+                "checkout_pgo_profiles": False,
+              },
+            },
+          ]
+          target_os = ["win"]
+          EOF
+          gclient sync --no-history --nohooks --shallow
+          gclient runhooks
+
+      - name: Apply Cromite patches & JVN2012 Customizations
+        working-directory: /mnt/build/src
+        run: |
+          # 1. Aplicar parches oficiales de Cromite
+          while IFS= read -r patch; do
+            [[ -z "$patch" || "$patch" =~ ^# ]] && continue
+            git apply --ignore-whitespace "/mnt/build/cromite/build/patches/$patch"
+          done < /mnt/build/cromite/build/cromite_patches_list.txt
+
+          # 2. Branding: forked by JVN2012
+          find chrome/app/ -name "*.grd" -o -name "*.grdp" | xargs sed -i 's/The Cromite Authors/JVN2012 (forked from The Cromite Authors)/g'
+          find chrome/app/ -name "*.grd" -o -name "*.grdp" | xargs sed -i 's/>Cromite</>Cromite (forked by JVN2012)</g'
+
+          # 3. Renombrar AdBlock a "Cromite Block" en la UI
+          find chrome/ components/ -type f \( -name "*.grd" -o -name "*.grdp" -o -name "*.xtb" \) \
+            -exec sed -i 's/>AdBlock</>Cromite Block</g; s/>Adblock</>Cromite Block</g; s/Adblock settings/Cromite Block settings/g' {} +
+
+          # 4. Inyectar listas de Brave y uBlock Origin
+          python3 -c '
+          import glob
+          extra_lists = """
+              "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+              "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/badware.txt",
+              "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt",
+              "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/resource-abuse.txt",
+              "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-firstparty.txt",
+              "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-unbreak.txt",
+          """
+          for path in glob.glob("components/subresource_filter/**/*.cc", recursive=True):
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  content = f.read()
+              if "easylist" in content.lower() and "https://" in content:
+                  content = content.replace("https://easylist.to/easylist/easylist.txt\",", "https://easylist.to/easylist/easylist.txt\"," + extra_lists)
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(content)
+          '
+
+      - name: Configure GN Args for Windows Cross-Compile
+        working-directory: /mnt/build/src
+        run: |
+          mkdir -p out/Win64
+          cp /mnt/build/cromite/build/cromite.gn_args out/Win64/args.gn
+          cat <<EOF >> out/Win64/args.gn
+          target_os = "win"
+          target_cpu = "x64"
+          is_debug = false
+          symbol_level = 0
+          blink_symbol_level = 0
+          v8_symbol_level = 0
+          enable_nacl = false
+          EOF
+          gn gen out/Win64
+
+      - name: Compile Cromite (Ninja)
+        working-directory: /mnt/build/src
+        run: |
+          autoninja -C out/Win64 chrome
+
+      - name: Package Build Output
+        working-directory: /mnt/build/src/out/Win64
+        run: |
+          mkdir -p /mnt/build/chrome-win
+          cp -r *.exe *.dll *.pak *.dat *.bin locales /mnt/build/chrome-win/
+          cd /mnt/build
+          zip -r9 chrome-win-jvn2012.zip chrome-win/
+
+      - name: Upload Compiled Browser Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cromite-win-jvn2012
+          path: /mnt/build/chrome-win-jvn2012.zip
+
+  package-and-release:
+    needs: build-cromite
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Compiled Browser Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cromite-win-jvn2012
+
+      - name: Extract Binaries & Build Inno Setup Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.build-cromite.outputs.cromite_version }}"
+          Expand-Archive -Path "chrome-win-jvn2012.zip" -DestinationPath "." -Force
+          
+          # Detectar automáticamente tu archivo .iss en la raíz del repo
+          $issFile = Get-ChildItem -Filter "*.iss" | Select-Object -First 1
+          
+          # Ajustar rutas de tu .iss para el runner y actualizar versión
+          $content = Get-Content $issFile.FullName -Raw
+          $content = $content -replace 'C:\\Data\\Downloads\\chrome-win', 'chrome-win'
+          $content = $content -replace 'OutputDir=C:\\Data', 'OutputDir=dist'
+          $content = $content -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$ver`""
+          $content = $content -replace '#define MyAppName ".*"', '#define MyAppName "Cromite (forked by JVN2012)"'
+          $content = $content -replace '#define MyAppPublisher ".*"', '#define MyAppPublisher "JVN2012"'
+          Set-Content -Path "build_setup.iss" -Value $content
+          
+          iscc build_setup.iss
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v${{ needs.build-cromite.outputs.cromite_version }}-jvn2012"
+          name: "Cromite ${{ needs.build-cromite.outputs.cromite_version }} (forked by JVN2012)"
+          body: |
+            ### Cromite para Windows x64 - Forked by JVN2012
+            - **Motor de bloqueo:** Cromite Block (con listas integradas de **Brave** y **uBlock Origin**)
+            - **Archivos incluidos:**
+              - Instalador `.exe` (Inno Setup)
+              - Versión portable `.zip`
+          files: |
+            dist/*.exe
+            chrome-win-jvn2012.zip
